@@ -1,0 +1,23 @@
+{
+  "schema": "axiom-director/rdi-text/v1",
+  "repository": "axiom-llc/axiom-infra",
+  "source_revision": "3cd0387f009cbb8fce9b18148cf032af40d317fd",
+  "design_id": "public-portfolio-validation",
+  "evidence": [
+    {
+      "kind": "research",
+      "path": "verification/README.md",
+      "sha256": "4b0eaf46c3b0d9a241ccfca9905b5aa98f2a7a020db2ac44b0649f40b9ccb9b5"
+    },
+    {
+      "kind": "simulation",
+      "path": "verification/check.py",
+      "sha256": "f1ac94d57743ba9d6e9398565b5811db862b5c9a9a62065eb76ad875de1698d6"
+    },
+    {
+      "kind": "validation",
+      "path": "tests/test_portfolio_receipt.py",
+      "sha256": "0a7a26949c3ed9345967005371cbfb3652a738f0c70fe85fd05bc2bc1a483554"
+    }
+  ]
+}
