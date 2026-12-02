@@ -25,7 +25,7 @@ def isolate(ns, root):
     ns["ROOT"]=root
     ns["time"]=SimpleNamespace(time=lambda: 1740000000)
     ns["git"]=lambda p: ("a"*40,[])
-    ns["checks_for"]=lambda n: ([["true"]],"full",None)
+    ns["checks_for"]=lambda n: ([(".", ["true"])], [])
     ns["run"]=fake_check
     return ns["build"]
 
@@ -49,7 +49,7 @@ def measure(root):
         b=isolate(candidate,checkout)
         examples=[
             ((),{}), ((),{"selected":["axiom-infra"]}),
-            ((),{"selected":["axiom-rag","axiom-ops"]}),
+            ((),{"selected":["axiom-rag","axiom-apex"]}),
             ((),{"selected":[]}),
             ((),{"selected":("axiom-infra","axiom-rag")}),
             ((),{"selected":["missing"],"allow_missing":True}),

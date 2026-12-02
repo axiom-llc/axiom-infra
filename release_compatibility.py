@@ -13,6 +13,9 @@ def validate():
     if m.get('publication_authorized') is not False: errors.append('manifest must not authorize publication')
     for name in m.get('order',[]):
         spec=m['packages'][name]; py=ROOT/name/'pyproject.toml'
+        if name == 'axiom-ason':
+            consolidated = ROOT/'axiom-apex'/'packages'/'ason'/'pyproject.toml'
+            if consolidated.is_file(): py = consolidated
         if not py.is_file(): errors.append(f'{name}: checkout missing'); continue
         project=tomllib.loads(py.read_text()).get('project',{})
         if project.get('version') != spec['version']: errors.append(f"{name}: expected {spec['version']}, found {project.get('version')}")

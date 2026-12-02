@@ -113,30 +113,9 @@ local-provider operations remain outside this shared service/root.
 * daily on its configured schedule;
 * on Python 3.11 and 3.12.
 
-The workflow checks out:
+The inventory job lists the owner’s public repositories, excludes archived entries, checks the result against the recipe registry and resolves the default-branch SHA for every dependency. Both Python versions consume that same inventory. Infra itself uses the workflow event SHA so pull requests exercise their candidate revision. A new, removed or renamed active repository causes discovery to fail until its recipe is reviewed.
 
-* `axiom-infra`;
-* `axiom-rag`;
-* `axiom-apex`;
-* `axiom-ason`;
-* `axiom-api`;
-* `axiom-demos`;
-* `axiom-blender`, `axiom-llc.github.io`, `axiom-research`, and `axiom-wiki-infinite`;
-* private `axiom-ops`, `axiom-director`, and `axiom-harness` only when their configured deploy keys are available.
-
-Private checkouts omitted for lack of access remain explicit coverage limits; a green workflow does not mean those repositories were tested.
-
-It records the exact checked-out revisions, builds matching package wheels,
-installs them together, runs each repository's offline tests in a separate
-process, verifies installed entry points outside source trees, and exercises the
-local Compose integration with an empty ASON plan. APEX tests marked
-`host_isolation` are excluded here; APEX CI owns those probes and configures
-Bubblewrap and delegated systemd/cgroup resource controllers.
-
-The workflow treats checkout credentials as a boundary: it removes checkout
-credentials before repository code executes. Repository visibility and any
-checkout-authentication configuration are workflow concerns, not a requirement
-of the local Compose stack.
+The matrix fetches those exact public commits without credentials. It exercises ASON, API and Harness from APEX, and the consolidated demos from their active owner. Each Python version runs the registered suites once. Separate installed-entry-point and offline Compose integration checks remain. ASON is staged from APEX’s package directory for the retained Docker build context. The public workflow never requests private deployment keys.
 
 ## Local validation
 
@@ -164,7 +143,7 @@ Remote host access through Desktop Commander Remote MCP is optional infrastructu
 
 ## Canonical portfolio validation receipt
 
-Run `python portfolio_receipt.py` from this repository to execute the registered local checks across the 13 repositories registered in this validator. This is a bounded engineering subset, not the complete current AXIOM repository inventory. Missing private/unavailable CI checkouts are explicit failures by default or explicit coverage limitations only when `--allow-missing` is intentionally selected. The JSON receipt records exact Git revisions, clean-tree state, each command result, overall `PASS`, `PASS_WITH_LIMITS`, or `FAIL`, explicit per-repository validation coverage/limitations, and a canonical SHA-256 digest. Use `--repo NAME` to validate a subset and `-o PATH` to persist the receipt. The receipt binds validation results to the recorded revisions and checks.
+Run `python portfolio_receipt.py` with sibling public checkouts or select a component with `--repo NAME`. CI supplies `--pins PATH` and rejects missing, dirty or mismatched checkouts. The JSON receipt records per-repository coverage, exact revisions, command outcomes and a canonical SHA-256. A partial recipe is reported explicitly. The artifact is retained for one day. Private coverage belongs in the private portfolio record.
 
 ## Canonical release compatibility set
 

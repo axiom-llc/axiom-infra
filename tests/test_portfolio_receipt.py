@@ -1,28 +1,59 @@
-import hashlib,json,unittest
+import hashlib
+import tempfile
+import unittest
+from pathlib import Path
 from unittest.mock import patch
+
 import portfolio_receipt as pr
+
+
 class ReceiptTests(unittest.TestCase):
-    def test_registry_covers_all_active_repositories(self): self.assertEqual(set(pr.CHECKS),set(pr.ACTIVE)); self.assertEqual(len(pr.ACTIVE),13)
-    def test_api_fallback_is_explicit(self):
-        checks,coverage,limitation=pr.checks_for('axiom-api'); self.assertIn(coverage,{'full','partial'})
-        if coverage=='partial': self.assertIn('responses',limitation)
-    def test_selected_subset_is_explicit_partial_coverage(self):
-        with patch.object(pr,'git',return_value=('abc',[])), patch.object(pr,'checks_for',return_value=([['true']],'full',None)), patch.object(pr,'run',return_value={'command':['true'],'exit_code':0,'stdout_tail':'','stderr_tail':''}):
-            r=pr.build(['axiom-apex']); self.assertEqual(r['status'],'PASS_WITH_LIMITS'); self.assertEqual(r['coverage'],'partial'); self.assertIn('outside full validation coverage',r['limitation'])
-    def test_component_fallback_marks_portfolio_coverage_partial(self):
-        with patch.object(pr,'git',return_value=('abc',[])), patch.object(pr,'checks_for',side_effect=lambda n: ([['true']],'partial','tool unavailable') if n=='axiom-blender' else ([['true']],'full',None)), patch.object(pr,'run',return_value={'command':['true'],'exit_code':0,'stdout_tail':'','stderr_tail':''}):
-            r=pr.build(allow_missing=True); self.assertEqual(r['status'],'PASS_WITH_LIMITS'); self.assertEqual(r['coverage'],'partial')
-    def test_missing_is_strict_locally_and_limited_when_allowed(self):
-        with patch.object(pr,'ROOT',pr.ROOT/'definitely-missing'):
-            self.assertEqual(pr.build(['axiom-apex'])['status'],'FAIL')
-            r=pr.build(['axiom-apex'],allow_missing=True); self.assertEqual(r['status'],'PASS_WITH_LIMITS'); self.assertEqual(r['repositories']['axiom-apex']['status'],'UNAVAILABLE')
-    def test_wiki_browser_check_is_partial_on_github_actions(self):
-        with patch.dict('os.environ', {'GITHUB_ACTIONS': 'true'}):
-            checks, coverage, limitation = pr.checks_for('axiom-wiki-infinite')
-        self.assertEqual(checks, [])
-        self.assertEqual(coverage, 'partial')
-        self.assertIn('browser regression not run', limitation)
-    def test_digest_is_canonical_and_excludes_self(self):
-        body={'schema':'axiom-portfolio-validation/receipt-v2','generated_at':1,'coverage':'full','limitation':None,'repositories':{},'status':'PASS'}
-        digest=hashlib.sha256(pr.canonical(body)).hexdigest(); body['status']='FAIL'; self.assertNotEqual(digest,hashlib.sha256(pr.canonical(body)).hexdigest())
-if __name__=='__main__': unittest.main()
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        for name in pr.ACTIVE:
+            (self.root / name / ".git").mkdir(parents=True)
+        for item in [patch.object(pr, "ROOT", self.root),
+                     patch.object(pr, "git", return_value=("a" * 40, [])),
+                     patch.object(pr, "run", return_value={"exit_code": 0})]:
+            item.start()
+            self.addCleanup(item.stop)
+        self.pins = dict.fromkeys(pr.ACTIVE, "a" * 40)
+
+    def test_partial_selection_and_self_excluding_digest(self):
+        receipt = pr.build(["axiom-infra"], pins=self.pins)
+        self.assertEqual(receipt["status"], "PASS_WITH_LIMITS")
+        self.assertEqual(receipt["coverage"], "partial")
+        actual = receipt.pop("receipt_sha256")
+        self.assertEqual(actual, hashlib.sha256(pr.canonical(receipt)).hexdigest())
+
+    def test_wrong_revision_cannot_pass_or_execute(self):
+        self.pins["axiom-infra"] = "b" * 40
+        with patch.object(pr, "run") as run:
+            receipt = pr.build(["axiom-infra"], allow_missing=True, pins=self.pins)
+        self.assertEqual(receipt["status"], "FAIL")
+        run.assert_not_called()
+
+    def test_dirty_checkout_cannot_pass(self):
+        with patch.object(pr, "git", return_value=("a"*40, [" M changed"])):
+            self.assertEqual(pr.build(["axiom-infra"])["status"], "FAIL")
+
+    def test_missing_modes(self):
+        (self.root / "axiom-infra" / ".git").rmdir()
+        self.assertEqual(pr.build(["axiom-infra"])["status"], "FAIL")
+        self.assertEqual(pr.build(["axiom-infra"], True)["repositories"]["axiom-infra"]["status"], "UNAVAILABLE")
+        self.assertEqual(pr.build(["axiom-infra"], True, self.pins)["status"], "FAIL")
+
+    def test_dependency_failures_propagate(self):
+        with patch.object(pr, "run", return_value={"exit_code": 1}):
+            self.assertEqual(pr.build(pins=self.pins)["status"], "FAIL")
+
+    def test_unexecuted_scope_is_explicit(self):
+        with patch.dict("os.environ", GITHUB_ACTIONS="true"), patch.object(pr.shutil, "which", return_value=None):
+            receipt = pr.build(pins=self.pins)
+        self.assertEqual(receipt["status"], "PASS_WITH_LIMITS")
+        demos = receipt["repositories"]["axiom-demos"]
+        self.assertEqual(demos["status"], "PASS_WITH_LIMITS")
+        self.assertIn("Chromium", demos["limitation"])
+        self.assertIn("Blender", demos["limitation"])

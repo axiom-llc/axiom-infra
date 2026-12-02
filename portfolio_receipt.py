@@ -1,75 +1,139 @@
 #!/usr/bin/env python3
-"""Run canonical local AXIOM portfolio checks and emit a revision-bound receipt."""
-from __future__ import annotations
-import argparse, hashlib, importlib.util, json, os, shutil, subprocess, time
+"""Execute offline public-repository recipes and emit a revision-bound receipt."""
+import argparse
+import hashlib
+import json
+import os
 from pathlib import Path
-HERE=Path(__file__).resolve().parent
-ROOT=HERE.parent
-ACTIVE=(
- 'axiom-apex','axiom-api','axiom-ason','axiom-blender','axiom-demos','axiom-director',
- 'axiom-harness','axiom-infra','axiom-llc.github.io','axiom-ops','axiom-rag','axiom-research','axiom-wiki-infinite',
-)
-CHECKS={
- 'axiom-rag':[['python','-m','pytest','tests','-q']],
- 'axiom-apex':[['python','-m','pytest','tests','-m','not integration and not host_isolation','-q']],
- 'axiom-ason':[['python','-m','pytest','ason/tests','-q']],
- 'axiom-api':[['python','-m','pytest','tests','-q']],
- 'axiom-blender':[['make','test']],
- 'axiom-demos':[['python','-m','pytest','tests','-q'],['python','-m','unittest','-v','test_config.py','test_executor.py','test_transcriber.py'],['make','test']],
- 'axiom-director':[['python','-m','unittest','discover','-s','tests','-v'],['python','-m','director_state','check']],
- 'axiom-harness':[['make','verify']],
- 'axiom-infra':[['python','-m','unittest','discover','-s','tests','-v']],
- 'axiom-llc.github.io':[['python','-m','unittest','discover','-s','tests','-v']],
- 'axiom-ops':[['make','test']],
- 'axiom-research':[['python','architecture/tests/check.py']],
- 'axiom-wiki-infinite':[['python','-m','unittest','-v','tests/test_browser.py']],
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+
+# Relative working directory and argv. Archived components run from their active owners.
+CHECKS = {
+    "axiom-apex": [
+        (".", ["python", "-m", "pytest", "tests", "-m", "not integration and not host_isolation", "-q"]),
+        ("packages/ason", ["python", "-m", "pytest", "ason/tests", "-q"]),
+        ("packages/api", ["python", "-m", "pytest", "tests", "-q"]),
+        ("packages/harness", ["python", "-m", "unittest", "discover", "-s", "tests", "-v"]),
+    ],
+    "axiom-demos": [
+        (".", ["python", "-m", "pytest", "tests", "-q"]),
+        ("voice-commander", ["python", "-m", "unittest", "-v", "test_config", "test_executor", "test_transcriber"]),
+        ("news-briefing", ["make", "test"]),
+        ("blender", ["python", "-m", "py_compile", "scene.py"]),
+        ("blender", ["python", "-m", "json.tool", "scene.example.json"]),
+        ("cybernetics", ["python", "-m", "unittest", "discover", "-s", "tests", "-v"]),
+        ("ops", ["python", "-m", "unittest", "discover", "-s", "tests", "-v"]),
+    ],
+    "axiom-infra": [(".", ["python", "-m", "unittest", "discover", "-s", "tests", "-v"])],
+    "axiom-llc.github.io": [(".", ["python", "-m", "unittest", "discover", "-s", "tests", "-v"])],
+    "axiom-rag": [(".", ["python", "-m", "pytest", "tests", "-q"])],
+    "axiom-research": [(".", ["python", "architecture/tests/check.py"]),
+                       (".", ["python", "research_queue_check.py", "research-queue.json"])],
 }
+ACTIVE = tuple(sorted(CHECKS))
+
+
 def checks_for(name):
-    if name=='axiom-wiki-infinite' and os.environ.get('GITHUB_ACTIONS')=='true':
-        return [], 'partial', 'Headless Chromium hangs on the GitHub-hosted runner; browser regression not run'
-    if name=='axiom-api' and importlib.util.find_spec('responses') is None:
-        return [['python','-m','compileall','-q','api_framework','gemini_client','tests'],['python','-c','from api_framework import APIClient; from gemini_client import GeminiClient']], 'partial', "dev-only dependency 'responses' unavailable; pytest not re-run"
-    if name=='axiom-blender' and shutil.which('blender') is None:
-        return [['python','-m','py_compile','scene.py'],['python','-c','import json; json.load(open("scene.example.json"))']], 'partial', 'Blender executable unavailable; headless render regression not run'
-    if name=='axiom-wiki-infinite' and not (shutil.which('chromium') or shutil.which('chromium-browser')):
-        return CHECKS[name], 'partial', 'Chromium unavailable; browser regression is expected to skip'
-    return CHECKS[name], 'full', None
-def run(cmd,cwd):
-    actual=cwd
-    if cwd.name=='axiom-demos' and cmd[:3]==['python','-m','unittest']: actual=cwd/'voice-commander'
-    if cwd.name=='axiom-demos' and cmd[:2]==['make','test']: actual=cwd/'news-briefing'
-    env=os.environ.copy(); siblings=[]
-    if cwd.name=='axiom-apex': siblings=[ROOT/'axiom-rag']
-    elif cwd.name=='axiom-ason': siblings=[ROOT/'axiom-apex',ROOT/'axiom-rag']
-    if siblings:
-        prefix=os.pathsep.join(str(x) for x in siblings); env['PYTHONPATH']=prefix+(os.pathsep+env['PYTHONPATH'] if env.get('PYTHONPATH') else '')
-    env['PYTHONDONTWRITEBYTECODE']='1'
-    cp=subprocess.run(cmd,cwd=actual,text=True,capture_output=True,env=env)
-    return {'command':cmd,'exit_code':cp.returncode,'stdout_tail':cp.stdout[-1200:],'stderr_tail':cp.stderr[-1200:]}
+    checks = list(CHECKS[name])
+    limits = []
+    if name == "axiom-apex":
+        limits.append("Host isolation and provider integration are outside the offline matrix.")
+    if name == "axiom-demos":
+        if shutil.which("blender"):
+            checks.append(("blender", ["bash", "tests/test_scene.sh"]))
+        else:
+            limits.append("Blender executable unavailable; scene sources checked.")
+        if os.environ.get("GITHUB_ACTIONS") != "true" and (shutil.which("chromium") or shutil.which("chromium-browser")):
+            checks.append(("wiki", ["python", "-m", "unittest", "discover", "-s", "tests", "-v"]))
+        else:
+            limits.append("Wiki Chromium regression requires a supported browser environment.")
+    return checks, limits
+
+
+def run(cmd, cwd):
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    argv = [sys.executable, *cmd[1:]] if cmd[0] == "python" else cmd
+    try:
+        result = subprocess.run(argv, cwd=cwd, env=env, text=True, capture_output=True, timeout=480)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"command": cmd, "exit_code": 1, "stderr_tail": str(exc)}
+    return {"command": cmd, "exit_code": result.returncode,
+            "stdout_tail": result.stdout[-1200:], "stderr_tail": result.stderr[-1200:]}
+
+
 def git(repo):
-    head=subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()
-    status=subprocess.check_output(['git','-C',str(repo),'status','--porcelain=v1'],text=True).splitlines()
-    return head,status
-def canonical(value): return json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode()
-def build(selected=None,allow_missing=False):
+    def read(*args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+    return read("rev-parse", "HEAD"), read("status", "--porcelain=v1").splitlines()
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+
+
+def build(selected=None, allow_missing=False, pins=None):
+    if pins is not None and (set(pins) != set(ACTIVE) or any(
+        not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{40}", v) for v in pins.values()
+    )):
+        raise ValueError("pins must cover the complete public inventory with exact revisions")
+    repos = {}
     names=list(selected) if selected else list(ACTIVE)
-    repos={}; any_fail=False; any_limit=bool(selected); partial_coverage=bool(selected)
-    for name in names:
-        repo=ROOT/name
-        if not (repo/'.git').is_dir():
-            status='UNAVAILABLE' if allow_missing else 'MISSING'; repos[name]={'status':status,'coverage':'none','limitation':'repository checkout unavailable'}
-            partial_coverage=True; any_limit |= allow_missing; any_fail |= not allow_missing; continue
-        head,dirty=git(repo); checks,coverage,limitation=checks_for(name); results=[run(c,repo) for c in checks]
-        passed=not dirty and all(r['exit_code']==0 for r in results); any_fail |= not passed; partial_coverage |= coverage!='full'; any_limit |= passed and coverage!='full'
-        repos[name]={'head':head,'clean':not dirty,'working_tree':dirty[:20],'coverage':coverage,'limitation':limitation,'checks':results,'status':'PASS' if passed else 'FAIL'}
-    overall='FAIL' if any_fail else ('PASS_WITH_LIMITS' if any_limit else 'PASS')
-    coverage='partial' if partial_coverage else 'full'
-    limitation=None if coverage=='full' else 'one or more repositories or checks are outside full validation coverage'
-    body={'schema':'axiom-portfolio-validation/receipt-v2','generated_at':int(time.time()),'coverage':coverage,'limitation':limitation,'repositories':repos,'status':overall}
-    body['receipt_sha256']=hashlib.sha256(canonical(body)).hexdigest(); return body
-def main(argv=None):
-    ap=argparse.ArgumentParser(); ap.add_argument('--repo',action='append',choices=sorted(ACTIVE)); ap.add_argument('--allow-missing',action='store_true'); ap.add_argument('-o','--output',type=Path)
-    a=ap.parse_args(argv); receipt=build(a.repo,a.allow_missing); raw=json.dumps(receipt,indent=2)+'\n'
-    if a.output: a.output.write_text(raw)
-    print(raw,end=''); return 0 if receipt['status'] in {'PASS','PASS_WITH_LIMITS'} else 1
-if __name__=='__main__': raise SystemExit(main())
+    for name in dict.fromkeys(names):
+        path = ROOT / name
+        expected = pins[name] if pins is not None else None
+        if not (path / ".git").exists():
+            limited = allow_missing and expected is None
+            repos[name] = {"status": "UNAVAILABLE" if limited else "MISSING", "coverage": "none",
+                           "limitation": "repository checkout unavailable", "expected_head": expected}
+            continue
+        head, dirty = git(path)
+        checks, limits = checks_for(name)
+        match = expected is None or expected == head
+        results = []
+        if match and not dirty:
+            for folder, argv in checks:
+                result = run(argv, path / folder)
+                results.append(dict(result, directory=folder))
+        if not match:
+            limits.append("checkout revision differs from pinned inventory")
+        ok = bool(results) and match and not dirty and all(row["exit_code"] == 0 for row in results)
+        repos[name] = {"head": head, "expected_head": expected, "clean": not dirty, "working_tree": dirty[:20],
+                       "coverage": "none" if not results else "partial" if limits else "full",
+                       "limitation": " ".join(limits) or None, "checks": results,
+                       "status": "FAIL" if not ok else "PASS_WITH_LIMITS" if limits else "PASS"}
+    failed = any(row["status"] in {"MISSING", "FAIL"} for row in repos.values())
+    partial = set(repos) != set(ACTIVE) or any(row["coverage"] != "full" for row in repos.values())
+    status = "FAIL" if failed else "PASS_WITH_LIMITS" if partial else "PASS"
+    receipt = {"schema": "axiom-portfolio-validation/receipt-v2", "scope": "public-recipes",
+               "generated_at": int(time.time()), "coverage": "partial" if partial else "full",
+               "limitation": "One or more public recipes have limited coverage." if partial else None,
+               "repositories": repos, "status": status}
+    receipt["receipt_sha256"] = hashlib.sha256(canonical(receipt)).hexdigest()
+    return receipt
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", action="append", choices=ACTIVE)
+    parser.add_argument("--allow-missing", action="store_true")
+    parser.add_argument("--pins", type=Path)
+    parser.add_argument("-o", "--output", type=Path)
+    args = parser.parse_args()
+    pins = json.loads(args.pins.read_text()) if args.pins else None
+    receipt = build(args.repo, args.allow_missing, pins)
+    raw = json.dumps(receipt, indent=2) + "\n"
+    if args.output:
+        args.output.write_text(raw)
+    print(raw, end="")
+    return int(receipt["status"] == "FAIL")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

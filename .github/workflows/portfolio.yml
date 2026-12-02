@@ -10,148 +10,81 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: portfolio-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  validate:
+  inventory:
     runs-on: ubuntu-latest
-    env:
-      PORTFOLIO_OPS_DEPLOY_KEY_AVAILABLE: ${{ secrets.PORTFOLIO_OPS_DEPLOY_KEY != '' }}
-      PORTFOLIO_DIRECTOR_DEPLOY_KEY_AVAILABLE: ${{ secrets.PORTFOLIO_DIRECTOR_DEPLOY_KEY != '' }}
-      PORTFOLIO_HARNESS_DEPLOY_KEY_AVAILABLE: ${{ secrets.PORTFOLIO_HARNESS_DEPLOY_KEY != '' }}
+    timeout-minutes: 5
+    outputs:
+      pins: ${{ steps.inventory.outputs.pins }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Pin active public repositories
+        id: inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pins=$(python3 public_inventory.py "$GITHUB_SHA")
+          echo "pins=$pins" >> "$GITHUB_OUTPUT"
+
+  validate:
+    needs: inventory
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
+      fail-fast: false
       matrix:
         python-version: ['3.11', '3.12']
+    env:
+      PUBLIC_PINS: ${{ needs.inventory.outputs.pins }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          path: axiom-infra
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: axiom-llc/axiom-rag
-          path: axiom-rag
-          ref: main
-          ssh-key: ${{ secrets.PORTFOLIO_RAG_DEPLOY_KEY }}
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: axiom-llc/axiom-apex
-          path: axiom-apex
-          ref: main
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: axiom-llc/axiom-ason
-          path: axiom-ason
-          ref: main
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: axiom-llc/axiom-api
-          path: axiom-api
-          ref: main
-          ssh-key: ${{ secrets.PORTFOLIO_API_DEPLOY_KEY }}
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: axiom-llc/axiom-demos
-          path: axiom-demos
-          ref: main
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: axiom-llc/axiom-blender
-          path: axiom-blender
-          ref: main
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: axiom-llc/axiom-llc.github.io
-          path: axiom-llc.github.io
-          ref: main
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        if: env.PORTFOLIO_OPS_DEPLOY_KEY_AVAILABLE == 'true'
-        with:
-          repository: axiom-llc/axiom-ops
-          path: axiom-ops
-          ref: main
-          ssh-key: ${{ secrets.PORTFOLIO_OPS_DEPLOY_KEY }}
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        if: env.PORTFOLIO_DIRECTOR_DEPLOY_KEY_AVAILABLE == 'true'
-        with:
-          repository: axiom-llc/axiom-director
-          path: axiom-director
-          ref: main
-          ssh-key: ${{ secrets.PORTFOLIO_DIRECTOR_DEPLOY_KEY }}
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        if: env.PORTFOLIO_HARNESS_DEPLOY_KEY_AVAILABLE == 'true'
-        with:
-          repository: axiom-llc/axiom-harness
-          path: axiom-harness
-          ref: main
-          ssh-key: ${{ secrets.PORTFOLIO_HARNESS_DEPLOY_KEY }}
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: axiom-llc/axiom-research
-          path: axiom-research
-          ref: main
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: axiom-llc/axiom-wiki-infinite
-          path: axiom-wiki-infinite
-          ref: main
-          persist-credentials: false
-      - name: Record validated revisions and verify credential cleanup
+      - name: Check out exact public revisions without credentials
         run: |
-          for repo in axiom-infra axiom-rag axiom-apex axiom-ason axiom-api axiom-blender axiom-demos axiom-llc.github.io axiom-ops axiom-research axiom-wiki-infinite; do
-            echo "$repo $(git -C "$repo" rev-parse HEAD)"
-            if git -C "$repo" config --local --name-only --get-regexp 'core\.sshcommand|http\..*\.extraheader'; then
-              echo "::error::Checkout credentials remain configured in $repo"
-              exit 1
-            fi
-          done
-      - uses: actions/setup-python@v5
+          printf '%s\n' "$PUBLIC_PINS" > "$RUNNER_TEMP/pins.json"
+          while read -r repo sha; do
+            git init -q "$repo"
+            git -C "$repo" fetch -q --depth 1 "https://github.com/axiom-llc/$repo.git" "$sha"
+            git -C "$repo" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$repo" rev-parse HEAD)" = "$sha"
+          done < <(jq -r 'to_entries[] | [.key,.value] | @tsv' "$RUNNER_TEMP/pins.json")
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Build and install matching portfolio wheels
+      - name: Build and install active package sources
         run: |
           sudo apt-get update
           sudo apt-get install -y libportaudio2
           python -m pip install setuptools wheel pytest responses
-          python -m pip wheel --no-deps --no-build-isolation -w wheelhouse ./axiom-rag ./axiom-apex ./axiom-ason ./axiom-api
+          mkdir "$RUNNER_TEMP/build"
+          cp -a axiom-rag axiom-apex "$RUNNER_TEMP/build/"
+          cd "$RUNNER_TEMP/build"
+          python -m pip wheel --no-deps --no-build-isolation -w wheelhouse ./axiom-rag ./axiom-apex ./axiom-apex/packages/{ason,api,harness}
           python -m pip install wheelhouse/*.whl
-          python -m pip install -r ./axiom-demos/voice-agent/requirements.txt
-          python -m pip install -r ./axiom-demos/voice-commander/requirements.txt
-      - name: Test each repository in its own process
-        run: |
-          (cd axiom-rag && python -m pytest tests -q)
-          (cd axiom-apex && python -m pytest tests -m 'not integration and not host_isolation' -q)
-          (cd axiom-ason && python -m pytest ason/tests -q)
-          (cd axiom-api && python -m pytest tests -q)
-          (cd axiom-demos && python -m pytest tests -q)
-      - name: Smoke test installed entry points outside source checkouts
+          cd "$GITHUB_WORKSPACE"
+          python -m pip install -r axiom-demos/voice-agent/requirements.txt -r axiom-demos/voice-commander/requirements.txt -r axiom-demos/news-briefing/requirements.txt -r axiom-demos/ops/requirements-md2html.txt -r axiom-research/architecture/tests/requirements.txt
+      - name: Verify installed entry points outside source checkouts
         working-directory: ${{ runner.temp }}
         run: |
           rag
           apex --version
           ason
-          python -c 'import cli, rag, apex, ason, server.app'
-      - name: Emit canonical portfolio validation receipt
-        if: matrix.python-version == '3.12'
-        run: python axiom-infra/portfolio_receipt.py --allow-missing -o axiom-portfolio-validation.json
-      - name: Upload canonical portfolio receipt
+          python -c 'import cli, rag, apex, ason, server.app, api_framework, axiom_harness'
+      - name: Execute scoped suites and emit exact-revision receipt
+        run: python axiom-infra/portfolio_receipt.py --pins "$RUNNER_TEMP/pins.json" -o axiom-portfolio-validation.json
+      - name: Retain canonical receipt
         if: matrix.python-version == '3.12' && always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: axiom-portfolio-validation
           path: axiom-portfolio-validation.json
           if-no-files-found: error
-          retention-days: 7
-      - name: Validate local container integration
+          retention-days: 1
+      - name: Exercise provider-free Compose integration
         if: matrix.python-version == '3.12'
         working-directory: axiom-infra
         env:
@@ -159,6 +92,8 @@ jobs:
           APEX_API_KEY: offline-validation-only
           RAG_API_TOKEN: offline-validation-only
         run: |
+          # The retained Dockerfile expects the ASON package at this build-context path.
+          cp -a ../axiom-apex/packages/ason ../axiom-ason
           docker compose config --quiet
           docker compose up --build --wait apex
           python core_stack.py
