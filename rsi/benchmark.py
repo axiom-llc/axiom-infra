@@ -7,7 +7,7 @@ from statistics import median
 import tempfile
 import time
 from types import SimpleNamespace
-from rsi.native import generate
+from rsi.native import generate, pinned_file, read_registry, propose, GenerationError
 
 
 def load(source):
@@ -34,9 +34,18 @@ def measure(root):
     receipt=generate(root)
     if len(receipt["candidates"])!=1:
         return {"status":"NO_APPLICABLE_RULE"}
-    rule=json.loads((root/"rsi/generators.json").read_text())["rules"][0]
-    source=(root/rule["path"]).read_text()
-    updated=source.replace(rule["before"],rule["after"],1)
+    root = root.resolve()
+    revision = receipt["source_revision"]
+    expected = receipt["candidates"][0]
+    matches = []
+    for rule in read_registry(root, revision):
+        source = pinned_file(root, revision, rule["path"])
+        if propose(source, rule, revision) == expected:
+            matches.append((rule, source))
+    if len(matches) != 1:
+        raise GenerationError("benchmark candidate identity mismatch")
+    rule, source = matches[0]
+    updated = source.replace(rule["before"], rule["after"], 1)
     original=load(source)
     candidate=load(updated)
     if original["ACTIVE"]!=candidate["ACTIVE"]:

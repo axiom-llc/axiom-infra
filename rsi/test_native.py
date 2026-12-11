@@ -29,6 +29,42 @@ class NativeInfraTests(unittest.TestCase):
         with self.assertRaises(GenerationError):
             propose(SRC+RULE["before"],RULE,"a"*40)
 
+    def test_stale_anchor_and_traversal_rejected(self):
+        with self.assertRaises(GenerationError):
+            propose("unrelated = True\n", RULE, "a"*40)
+        for rule in ({**RULE, "benchmark": "rsi/../other.py"},
+                     {**RULE, "tests": ["tests/test_x/../../other.py"]},
+                     {**RULE, "tests": RULE["tests"] * 2}):
+            with self.assertRaises(GenerationError):
+                validate_rule(rule)
+
+    def test_pinned_registry_and_validation_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            paths = ["rsi/native.py", "rsi/generators.json", RULE["path"],
+                     RULE["benchmark"], *RULE["tests"]]
+            for path in paths:
+                file = root / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes((ROOT / path).read_bytes())
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c",
+                            "user.email=fixture@example.invalid", "commit", "-qm", "baseline"],
+                           cwd=root, check=True)
+            self.assertEqual(len(generate(root)["candidates"]), 1)
+            for path in paths:
+                file = root / path
+                original = file.read_bytes()
+                file.write_bytes(original + b"\n")
+                with self.assertRaises(GenerationError):
+                    generate(root)
+                file.write_bytes(original)
+            target = root / RULE["path"]
+            target.unlink()
+            with self.assertRaises(GenerationError):
+                generate(root)
+
     def test_exact_reverse_and_isolated_semantics(self):
         patch=propose(SRC,RULE,"a"*40)["patch"]
         with tempfile.TemporaryDirectory() as tmp:
