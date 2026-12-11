@@ -71,7 +71,35 @@ def run(cmd, cwd):
 def git(repo):
     def read(*args):
         return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
-    return read("rev-parse", "HEAD"), read("status", "--porcelain=v1").splitlines()
+    if Path(read("rev-parse", "--show-toplevel")).resolve() != repo.resolve():
+        raise ValueError("checkout root mismatch")
+    head = read("rev-parse", "HEAD")
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise ValueError("invalid checkout revision")
+    return head, read("status", "--porcelain=v1", "--untracked-files=all",
+                      "--ignore-submodules=none").splitlines()
+
+
+def observe_checkout(path):
+    try:
+        return git(path)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None, None
+
+
+def verify_checkout(row, path):
+    head, dirty = observe_checkout(path)
+    row["final_head"] = head
+    row["final_clean"] = dirty == [] if dirty is not None else None
+    if head == row["head"] and dirty == []:
+        return True
+    reason = ("checkout readback unavailable" if head is None or dirty is None else
+              "checkout changed during validation")
+    if reason not in (row["limitation"] or ""):
+        row["limitation"] = " ".join(filter(None, (row["limitation"], reason)))
+    row["status"] = "FAIL"
+    row["coverage"] = "partial" if row["checks"] else "none"
+    return False
 
 
 def canonical(value):
@@ -79,7 +107,7 @@ def canonical(value):
 
 
 def build(selected=None, allow_missing=False, pins=None):
-    if pins is not None and (set(pins) != set(ACTIVE) or any(
+    if pins is not None and (not isinstance(pins, dict) or set(pins) != set(ACTIVE) or any(
         not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{40}", v) for v in pins.values()
     )):
         raise ValueError("pins must cover the complete public inventory with exact revisions")
@@ -93,21 +121,39 @@ def build(selected=None, allow_missing=False, pins=None):
             repos[name] = {"status": "UNAVAILABLE" if limited else "MISSING", "coverage": "none",
                            "limitation": "repository checkout unavailable", "expected_head": expected}
             continue
-        head, dirty = git(path)
+        head, dirty = observe_checkout(path)
         checks, limits = checks_for(name)
-        match = expected is None or expected == head
-        results = []
-        if match and not dirty:
-            for folder, argv in checks:
-                result = run(argv, path / folder)
-                results.append(dict(result, directory=folder))
-        if not match:
+        match = head is not None and (expected is None or expected == head)
+        if head is None or dirty is None:
+            limits.append("initial checkout readback unavailable")
+        elif not match:
             limits.append("checkout revision differs from pinned inventory")
-        ok = bool(results) and match and not dirty and all(row["exit_code"] == 0 for row in results)
-        repos[name] = {"head": head, "expected_head": expected, "clean": not dirty, "working_tree": dirty[:20],
-                       "coverage": "none" if not results else "partial" if limits else "full",
-                       "limitation": " ".join(limits) or None, "checks": results,
-                       "status": "FAIL" if not ok else "PASS_WITH_LIMITS" if limits else "PASS"}
+        row = {"head": head, "expected_head": expected, "clean": dirty == [],
+               "working_tree": dirty[:20] if dirty is not None else None,
+               "coverage": "none", "limitation": " ".join(limits) or None,
+               "checks": [], "status": "FAIL", "final_head": head,
+               "final_clean": dirty == [] if dirty is not None else None}
+        repos[name] = row
+        if not match or dirty != []:
+            continue
+        stable = True
+        for folder, argv in checks:
+            result = run(argv, path / folder)
+            row["checks"].append(dict(result, directory=folder))
+            if not verify_checkout(row, path):
+                stable = False
+                break
+        complete = len(row["checks"]) == len(checks)
+        ok = stable and complete and bool(checks) and all(
+            result["exit_code"] == 0 for result in row["checks"])
+        row["coverage"] = ("none" if not row["checks"] else
+                           "full" if stable and complete and not limits else "partial")
+        row["status"] = "FAIL" if not ok else "PASS_WITH_LIMITS" if limits else "PASS"
+    # Later recipes can affect sibling repositories. Recheck every executed
+    # checkout before computing the final status and receipt digest.
+    for name, row in repos.items():
+        if row.get("checks"):
+            verify_checkout(row, ROOT / name)
     failed = any(row["status"] in {"MISSING", "FAIL"} for row in repos.values())
     partial = set(repos) != set(ACTIVE) or any(row["coverage"] != "full" for row in repos.values())
     status = "FAIL" if failed else "PASS_WITH_LIMITS" if partial else "PASS"

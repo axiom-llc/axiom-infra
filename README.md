@@ -145,6 +145,15 @@ Remote host access through Desktop Commander Remote MCP is optional infrastructu
 
 Run `python portfolio_receipt.py` with sibling public checkouts or select a component with `--repo NAME`. CI supplies `--pins PATH` and rejects missing, dirty or mismatched checkouts. The JSON receipt records per-repository coverage, exact revisions, command outcomes and a canonical SHA-256. A partial recipe is reported explicitly. The artifact is retained for one day. Private coverage belongs in the private portfolio record.
 
+Each executed recipe is checked against its initial Git revision and clean
+working tree after every command and again at receipt finalization. A changed
+or unreadable checkout fails acceptance; later checks are not executed on a
+checkout that has lost its verified identity. The receipt records initial
+`head`/`clean` and final `final_head`/`final_clean`; a final null value means
+readback unavailable. This detects persistent source drift, not transient
+changes restored between observations, ignored files, or execution isolation.
+The existing receipt-v2 digest includes the additional observations.
+
 ## Canonical release compatibility set
 
 `release-compatibility.json` records the current core compatibility tuple and publication/dependency order: RAG `1.5.0` → APEX `3.2.0` → ASON `0.3.0`. RAG `1.5.0` is already published; APEX `3.2.0` and ASON `0.3.0` remain unpublished. `python release_compatibility.py` verifies source package metadata and exact cross-package minimums. This gate is compatibility evidence only and never authorizes tags or release publication.
