@@ -1,11 +1,12 @@
 """Infra native generator, workload equivalence and real Git reverse."""
+import hashlib
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 from rsi.native import GenerationError, generate, propose, validate_rule
-from rsi.benchmark import isolate, load, measure
+from rsi.benchmark import isolate, load, measure, summarize
 
 ROOT=Path(__file__).resolve().parents[1]
 RULE=json.loads((ROOT/"rsi/generators.json").read_text())["rules"][0]
@@ -88,8 +89,37 @@ class NativeInfraTests(unittest.TestCase):
     def test_independent_paired_benchmark(self):
         result=measure(ROOT)
         self.assertEqual(result["paired_samples"],11)
+        self.assertEqual(result["observed_volume"],2200)
+        self.assertEqual(result["measurement_unit"],"ns/op")
         self.assertTrue(result["quality_equivalent"])
         self.assertFalse(result["promotion_authorized"])
+        self.assertIsNone(result["production_frequency"])
+        candidate = generate(ROOT)["candidates"][0]
+        for key in ("source_revision", "candidate_id", "source_sha256",
+                    "candidate_sha256", "patch_sha256"):
+            self.assertEqual(result[key], candidate[key])
+        digest = result.pop("receipt_sha256")
+        self.assertEqual(digest, hashlib.sha256(json.dumps(
+            result, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+            allow_nan=False).encode()).hexdigest())
+
+    def test_signed_paired_gain_not_difference_of_medians(self):
+        pairs = [{"base": 2, "candidate": 1},
+                 {"base": 100, "candidate": 99},
+                 {"base": 3, "candidate": 101}] * 3
+        report = summarize(pairs, 200)
+        self.assertEqual(report["paired_median_gain_ns_per_op"], 1)
+        self.assertEqual(report["status"], "POSITIVE_MACHINE_MEASUREMENT")
+        self.assertLess(report["baseline_median_ns_per_op"],
+                        report["candidate_median_ns_per_op"])
+        for gain in (-1, 0, 1):
+            report = summarize([{"base": 2, "candidate": 2-gain}]*9, 200)
+            self.assertEqual(report["paired_median_gain_ns_per_op"], gain)
+            self.assertEqual(report["status"], "POSITIVE_MACHINE_MEASUREMENT"
+                             if gain > 0 else "NONPOSITIVE_MEASUREMENT")
+        for value in (True, 0, -1, float("inf"), float("nan")):
+            with self.assertRaises(ValueError):
+                summarize([{"base": value, "candidate": 1}]*9, 200)
 
 
 if __name__=="__main__":

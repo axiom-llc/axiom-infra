@@ -11,3 +11,11 @@ ambiguous anchors and revision drift fail closed. Only an exactly recognized
 applied transformation is classified as ineligible. Benchmark reconstruction
 must match the complete generated candidate. These checks do not authenticate
 the runner or establish execution isolation or production performance.
+
+Benchmark receipts retain all paired samples, signed median paired latency gain
+in ns/op, median paired relative gain, per-arm observed operation count,
+environment, source/candidate/patch/benchmark digests and a self-excluding
+canonical receipt SHA-256. A zero or negative paired median is nonpositive.
+Multiple applicable candidates are unsupported by this benchmark and block
+measurement rather than implying exhaustion. Positive synthetic gain is
+measurement evidence only, not promotion authority or production ROI.

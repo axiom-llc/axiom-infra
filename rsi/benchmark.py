@@ -2,6 +2,8 @@
 import argparse
 from hashlib import sha256
 import json
+import math
+import platform
 from pathlib import Path
 from statistics import median
 import tempfile
@@ -30,13 +32,44 @@ def isolate(ns, root):
     return ns["build"]
 
 
+def summarize(samples, operations):
+    """Preserve paired observations; positive gain means lower latency."""
+    if (type(operations) is not int or operations < 1 or len(samples) < 9
+        or any(not isinstance(row, dict) or set(row) != {"base", "candidate"}
+               or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
+                      for v in row.values()) for row in samples)):
+        raise ValueError("invalid paired timing evidence")
+    baseline = median(row["base"] for row in samples)
+    candidate = median(row["candidate"] for row in samples)
+    gains = [row["base"] - row["candidate"] for row in samples]
+    gain = median(gains)
+    return {
+        "paired_samples": len(samples), "operations_per_sample": operations,
+        "observed_volume": len(samples) * operations,
+        "measurement_unit": "ns/op",
+        "samples_ns_per_op": samples,
+        "baseline_median_ns_per_op": baseline,
+        "candidate_median_ns_per_op": candidate,
+        "paired_median_gain_ns_per_op": gain,
+        "gain_percentage": 100 * median(
+            (row["base"] - row["candidate"]) / row["base"] for row in samples),
+        "status": "POSITIVE_MACHINE_MEASUREMENT" if gain > 0 else "NONPOSITIVE_MEASUREMENT",
+    }
+
+
 def measure(root):
     receipt=generate(root)
-    if len(receipt["candidates"])!=1:
-        return {"status":"NO_APPLICABLE_RULE"}
+    if not receipt["candidates"]:
+        return {"status":"NO_APPLICABLE_RULE", "source_revision": receipt["source_revision"],
+                "promotion_authorized": False}
+    if len(receipt["candidates"]) != 1:
+        raise GenerationError("benchmark requires exactly one applicable candidate")
     root = root.resolve()
     revision = receipt["source_revision"]
     expected = receipt["candidates"][0]
+    benchmark = pinned_file(root, revision, "rsi/benchmark.py")
+    if expected["benchmark"] != "rsi/benchmark.py":
+        raise GenerationError("benchmark not registered for candidate")
     matches = []
     for rule in read_registry(root, revision):
         source = pinned_file(root, revision, rule["path"])
@@ -67,6 +100,11 @@ def measure(root):
         for positional,kwargs in examples:
             if a(*positional,**kwargs)!=b(*positional,**kwargs):
                 raise ValueError("portfolio report/digest behavior changed")
+        # Equal warmup and alternating order reduce systematic first-run bias.
+        operations = 200
+        for fn in (a, b):
+            for _ in range(operations):
+                fn(["axiom-infra"])
         samples=[]
         for i in range(11):
             order=(("base",a),("candidate",b)) if i%2==0 else (
@@ -74,25 +112,34 @@ def measure(root):
             result={}
             for label,fn in order:
                 start=time.perf_counter_ns()
-                for _ in range(200):
+                for _ in range(operations):
                     fn(["axiom-infra"])
-                result[label]=(time.perf_counter_ns()-start)/200
+                result[label]=(time.perf_counter_ns()-start)/operations
             samples.append(result)
-    baseline=median(x["base"] for x in samples)
-    updated_ns=median(x["candidate"] for x in samples)
-    return {
+    if generate(root, revision) != receipt:
+        raise GenerationError("candidate inputs changed during benchmark")
+    report = {
         "schema":"axiom-native-rsi/benchmark-v1",
-        "source_revision":receipt["source_revision"],
-        "candidate_id":receipt["candidates"][0]["candidate_id"],
+        "repository": receipt["repository"],
+        "source_revision":revision,
+        "candidate_id":expected["candidate_id"],
         "source_sha256":sha256(source.encode()).hexdigest(),
         "candidate_sha256":sha256(updated.encode()).hexdigest(),
+        "patch_sha256":expected["patch_sha256"],
+        "benchmark_sha256":sha256(benchmark.encode()).hexdigest(),
+        "workload_id":"synthetic-single-selected-repo",
         "workload_provenance":"synthetic single-selected-repo orchestration with stubbed Git/CI",
-        "paired_samples":11,"operations_per_sample":200,
-        "baseline_median_ns_per_op":baseline,"candidate_median_ns_per_op":updated_ns,
-        "gain_percentage":100*(baseline-updated_ns)/baseline if baseline else None,
+        "environment":{"python":platform.python_version(), "system":platform.system(),
+                       "machine":platform.machine(), "clock":"perf_counter_ns"},
+        "quality_cases":len(examples),
         "quality_equivalent":True,"promotion_authorized":False,
-        "status":"POSITIVE_MACHINE_MEASUREMENT" if updated_ns<baseline else "NONPOSITIVE_MEASUREMENT",
+        "production_frequency":None,
+        **summarize(samples, operations),
     }
+    report["receipt_sha256"] = sha256(json.dumps(
+        report, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+        allow_nan=False).encode()).hexdigest()
+    return report
 
 
 if __name__=="__main__":
