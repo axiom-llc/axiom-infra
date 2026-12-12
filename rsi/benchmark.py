@@ -43,6 +43,10 @@ def summarize(samples, operations):
     candidate = median(row["candidate"] for row in samples)
     gains = [row["base"] - row["candidate"] for row in samples]
     gain = median(gains)
+    legacy_gain = 100 * (baseline - candidate) / baseline
+    status = ("POSITIVE_MACHINE_MEASUREMENT" if gain > 0 and legacy_gain > 0
+              else "NONPOSITIVE_MEASUREMENT" if gain <= 0 and legacy_gain <= 0
+              else "MIXED_OR_NONPOSITIVE")
     return {
         "paired_samples": len(samples), "operations_per_sample": operations,
         "observed_volume": len(samples) * operations,
@@ -51,9 +55,10 @@ def summarize(samples, operations):
         "baseline_median_ns_per_op": baseline,
         "candidate_median_ns_per_op": candidate,
         "paired_median_gain_ns_per_op": gain,
-        "gain_percentage": 100 * median(
+        "gain_percentage": legacy_gain,
+        "paired_relative_gain_percentage": 100 * median(
             (row["base"] - row["candidate"]) / row["base"] for row in samples),
-        "status": "POSITIVE_MACHINE_MEASUREMENT" if gain > 0 else "NONPOSITIVE_MEASUREMENT",
+        "status": status,
     }
 
 

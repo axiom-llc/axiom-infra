@@ -109,12 +109,22 @@ class NativeInfraTests(unittest.TestCase):
                  {"base": 3, "candidate": 101}] * 3
         report = summarize(pairs, 200)
         self.assertEqual(report["paired_median_gain_ns_per_op"], 1)
-        self.assertEqual(report["status"], "POSITIVE_MACHINE_MEASUREMENT")
+        self.assertEqual(report["status"], "MIXED_OR_NONPOSITIVE")
+        self.assertEqual(report["gain_percentage"], -3200)
+        self.assertAlmostEqual(report["paired_relative_gain_percentage"], 1)
         self.assertLess(report["baseline_median_ns_per_op"],
                         report["candidate_median_ns_per_op"])
+        reverse = summarize([{"base": row["candidate"], "candidate": row["base"]}
+                             for row in pairs], 200)
+        self.assertEqual(reverse["status"], "MIXED_OR_NONPOSITIVE")
+        self.assertEqual(reverse["paired_median_gain_ns_per_op"], -1)
+        self.assertAlmostEqual(reverse["gain_percentage"], 100 * 96 / 99)
+        self.assertAlmostEqual(reverse["paired_relative_gain_percentage"], -100 / 99)
         for gain in (-1, 0, 1):
             report = summarize([{"base": 2, "candidate": 2-gain}]*9, 200)
             self.assertEqual(report["paired_median_gain_ns_per_op"], gain)
+            self.assertEqual(report["gain_percentage"], gain * 50)
+            self.assertEqual(report["paired_relative_gain_percentage"], gain * 50)
             self.assertEqual(report["status"], "POSITIVE_MACHINE_MEASUREMENT"
                              if gain > 0 else "NONPOSITIVE_MEASUREMENT")
         for value in (True, 0, -1, float("inf"), float("nan")):

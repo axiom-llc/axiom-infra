@@ -15,7 +15,12 @@ the runner or establish execution isolation or production performance.
 Benchmark receipts retain all paired samples, signed median paired latency gain
 in ns/op, median paired relative gain, per-arm observed operation count,
 environment, source/candidate/patch/benchmark digests and a self-excluding
-canonical receipt SHA-256. A zero or negative paired median is nonpositive.
+canonical receipt SHA-256. The legacy `gain_percentage` is 100 times the
+baseline-minus-candidate median difference divided by the baseline median.
+`paired_relative_gain_percentage` retains the median of per-pair relative
+gains in percent. A positive status requires both the paired absolute median
+and legacy gain to be positive; both nonpositive yields nonpositive status,
+and disagreement yields `MIXED_OR_NONPOSITIVE`.
 Multiple applicable candidates are unsupported by this benchmark and block
 measurement rather than implying exhaustion. Positive synthetic gain is
 measurement evidence only, not promotion authority or production ROI.
